@@ -3,7 +3,12 @@ import { peekMeta } from '@ember/-internals/meta/lib/meta';
 import type { schedule } from '@ember/runloop';
 import { registerDestructor } from '@glimmer/destroyable';
 import type { Tag } from '@glimmer/interfaces';
-import { CURRENT_TAG, validateTag, valueForTag } from '@glimmer/validator/lib/validators';
+import {
+  CURRENT_TAG,
+  type Revision,
+  validateTag,
+  valueForTag,
+} from '@glimmer/validator/lib/validators';
 import { tagMetaFor } from '@glimmer/validator/lib/meta';
 import { getChainTagsForKey } from './chain-tags';
 import changeEvent from './change_event';
@@ -92,7 +97,12 @@ function getOrCreateActiveObserversFor(target: object, sync: boolean) {
   return observerMap.get(target)!;
 }
 
-export function activateObserver(target: object, eventName: string, sync = false) {
+export function activateObserver(
+  target: object,
+  eventName: string,
+  sync = false,
+  initialRevision?: Revision
+) {
   let activeObservers = getOrCreateActiveObserversFor(target, sync);
 
   if (activeObservers.has(eventName)) {
@@ -105,7 +115,7 @@ export function activateObserver(target: object, eventName: string, sync = false
       count: 1,
       path,
       tag,
-      lastRevision: valueForTag(tag),
+      lastRevision: initialRevision ?? valueForTag(tag),
       suspended: false,
     });
   }

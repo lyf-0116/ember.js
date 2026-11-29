@@ -55,28 +55,34 @@ function notifyPropertyChange(
 ): void {
   let meta = _meta === undefined ? peekMeta(obj) : _meta;
 
-  if (meta !== null && (meta.isInitializing() || meta.isPrototypeMeta(obj))) {
+  if (meta !== null && meta.isPrototypeMeta(obj)) {
     return;
   }
 
   markObjectAsDirty(obj, keyName);
 
+  if (meta === null || !meta.isInitializing()) {
+    flushSyncObserversIfNeeded();
+
+    if (PROPERTY_DID_CHANGE in obj) {
+      // It's redundant to do this here, but we don't want to check above so we can avoid an extra function call in prod.
+      assert('property did change hook is invalid', hasPropertyDidChange(obj));
+
+      // we need to check the arguments length here; there's a check in Component's `PROPERTY_DID_CHANGE`
+      // that checks its arguments length, so we have to explicitly not call this with `value`
+      // if it is not passed to `notifyPropertyChange`
+      if (arguments.length === 4) {
+        obj[PROPERTY_DID_CHANGE](keyName, value);
+      } else {
+        obj[PROPERTY_DID_CHANGE](keyName);
+      }
+    }
+  }
+}
+
+export function flushSyncObserversIfNeeded(): void {
   if (deferred <= 0) {
     flushSyncObservers();
-  }
-
-  if (PROPERTY_DID_CHANGE in obj) {
-    // It's redundant to do this here, but we don't want to check above so we can avoid an extra function call in prod.
-    assert('property did change hook is invalid', hasPropertyDidChange(obj));
-
-    // we need to check the arguments length here; there's a check in Component's `PROPERTY_DID_CHANGE`
-    // that checks its arguments length, so we have to explicitly not call this with `value`
-    // if it is not passed to `notifyPropertyChange`
-    if (arguments.length === 4) {
-      obj[PROPERTY_DID_CHANGE](keyName, value);
-    } else {
-      obj[PROPERTY_DID_CHANGE](keyName);
-    }
   }
 }
 

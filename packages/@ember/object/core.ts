@@ -16,6 +16,7 @@ import { defineProperty } from '@ember/-internals/metal/lib/properties';
 import { descriptorForProperty, isClassicDecorator } from '@ember/-internals/metal/lib/decorator';
 import { DEBUG_INJECTION_FUNCTIONS } from '@ember/-internals/metal/lib/injected_property';
 import { finalizeDecoratedClass } from '@ember/-internals/metal/lib/decorator-util';
+import { flushSyncObserversIfNeeded } from '@ember/-internals/metal/lib/property_events';
 import type Mixin from '@ember/object/mixin';
 import { applyMixin } from '@ember/object/mixin';
 import InternalActionHandler from '@ember/-internals/runtime/lib/mixins/action_handler-internal';
@@ -24,6 +25,7 @@ import { assert } from '@ember/debug';
 import { DEBUG } from '@glimmer/env';
 import { destroy, isDestroying, isDestroyed, registerDestructor } from '@glimmer/destroyable';
 import { OWNER } from '@glimmer/owner';
+import { CURRENT_TAG, valueForTag } from '@glimmer/validator/lib/validators';
 
 type EmberClassConstructor<T> = new (owner?: Owner) => T;
 
@@ -156,6 +158,9 @@ function initialize(obj: CoreObject, properties?: unknown) {
   if (DEBUG) {
     initCalled!.add(obj);
   }
+
+  let initialRevision = valueForTag(CURRENT_TAG);
+
   obj.init(properties);
 
   m.unsetInitializing();
@@ -164,9 +169,11 @@ function initialize(obj: CoreObject, properties?: unknown) {
 
   if (observerEvents !== undefined) {
     for (let i = 0; i < observerEvents.length; i++) {
-      activateObserver(obj, observerEvents[i].event, observerEvents[i].sync);
+      activateObserver(obj, observerEvents[i].event, observerEvents[i].sync, initialRevision);
     }
   }
+
+  flushSyncObserversIfNeeded();
 
   sendEvent(obj, 'init', undefined, undefined, m);
 }

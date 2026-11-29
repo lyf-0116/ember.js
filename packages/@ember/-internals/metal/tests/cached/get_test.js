@@ -1,5 +1,7 @@
 import { AbstractTestCase, moduleFor } from 'internal-test-helpers';
-import { cached, tracked } from '../..';
+import EmberObject, { get, set } from '@ember/object';
+import { track, validateTag, valueForTag } from '@glimmer/validator';
+import { addObserver, cached, tracked } from '../..';
 
 moduleFor(
   '@cached decorator: get',
@@ -94,6 +96,47 @@ moduleFor(
 
       assert.strictEqual(jen.fullName, 'Jen Weber', 'other instance is unaffected');
       assert.verifySteps([], 'getter was not called again after repeated property access');
+    }
+
+    '@test it invalidates the cache when a dependency is set during init'() {
+      let assert = this.assert;
+
+      class Person extends EmberObject {
+        firstName = 'Jen';
+
+        observedFullName;
+
+        nameDidChange() {
+          this.observedFullName = this.fullName;
+        }
+
+        @cached
+        get fullName() {
+          return `${get(this, 'firstName')} Weber`;
+        }
+
+        init() {
+          super.init(...arguments);
+
+          let tag = track(() => get(this, 'firstName'));
+          let revision = valueForTag(tag);
+
+          addObserver(this, 'firstName', this, 'nameDidChange', true);
+
+          this.fullName;
+          set(this, 'firstName', 'Kenneth');
+
+          assert.false(validateTag(tag, revision), 'dependency tag was dirtied');
+          assert.strictEqual(this.fullName, 'Kenneth Weber', 'cache was invalidated');
+        }
+      }
+
+      let person = Person.create();
+
+      this.assert.strictEqual(person.fullName, 'Kenneth Weber');
+      this.assert.strictEqual(person.observedFullName, 'Kenneth Weber');
+
+      person.destroy();
     }
   }
 );
