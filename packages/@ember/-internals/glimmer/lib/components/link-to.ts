@@ -25,6 +25,64 @@ const EMPTY_QUERY_PARAMS = {};
 debugFreeze(EMPTY_ARRAY);
 debugFreeze(EMPTY_QUERY_PARAMS);
 
+// Identity tokens for model objects used by the per-link target cache.
+// Links that share a route but receive different model objects (for example
+// two `@model` values pointing at different records) must stay distinct cache
+// entries, exactly as the rendered href/active state distinguishes them.
+const modelIdentityByObject = new WeakMap<object, number>();
+let nextModelIdentity = 0;
+
+function valueSignature(value: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+
+  let type = typeof value;
+  if (type === 'string' || type === 'number' || type === 'boolean' || type === 'bigint') {
+    return `${type[0]}:${String(value)}`;
+  }
+
+  if (type === 'object' || type === 'function') {
+    let identity = modelIdentityByObject.get(value as object);
+    if (identity === undefined) {
+      identity = nextModelIdentity += 1;
+      modelIdentityByObject.set(value as object, identity);
+    }
+    return `obj:${identity}`;
+  }
+
+  return `${type}:${String(value)}`;
+}
+
+function querySignature(query: Record<string, unknown>): string {
+  return Object.keys(query)
+    .sort()
+    .map((key) => `${encodeURIComponent(key)}=${valueSignature(query[key])}`)
+    .join('&');
+}
+
+function linkTargetKey(route: string, models: unknown[], query: Record<string, unknown>): string {
+  return `${route}\u0000${models.length}:${models
+    .map((model) => valueSignature(model))
+    .join(',')}\u0000${querySignature(query)}`;
+}
+
+// Snapshot of the query params currently carried by a router state. LinkTo's
+// URL generation hydrates query params that the link does not supply from the
+// router's QP bucket (the "sticky" controller QP values), and a controller QP
+// update can mutate the committed state's query params in place. Including
+// this signature in the memo keys keeps those links correct while letting
+// links whose target routes have no QPs reuse their cached URL/verdict across
+// ordinary route transitions.
+function routerQuerySignature(state: Maybe<RouterState>): string {
+  if (!isPresent(state)) {
+    return '';
+  }
+
+  let queryParams = state.routerJsState.queryParams as Record<string, unknown> | undefined;
+  return queryParams ? querySignature(queryParams) : '';
+}
+
 function isMissing<T>(value: Maybe<T>): value is null | undefined {
   return value === null || value === undefined;
 }
@@ -273,6 +331,19 @@ class _LinkTo extends InternalComponent {
 
   @service('-routing') private routing!: RoutingService<Route>;
 
+  // Cached rendered href keyed by the link's own resolved inputs. A router
+  // transition (including a query-param-only change elsewhere in the URL)
+  // does not change these inputs for a static sidebar link, so the generated
+  // URL must not be recomputed for every link on every navigation.
+  private urlMemo: { key: string; value: string | undefined } | null = null;
+
+  // Cached active verdict per router state and link-input signature. The
+  // RouterState wrapper used as `targetState` while a transition is pending
+  // is the same object that becomes `currentState` once the transition
+  // commits, so the verdict computed for the fade-in/out frame is reused on
+  // the commit frame instead of walking route intents again for every link.
+  private activeStateCache = new WeakMap<RouterState, Map<string, boolean>>();
+
   validateArguments(): void {
     assert(
       'You attempted to use the <LinkTo> component within a routeless engine, this is not supported. ' +
@@ -300,13 +371,28 @@ class _LinkTo extends InternalComponent {
   get class(): string {
     let classes = 'ember-view';
 
-    if (this.isActive) {
-      classes += this.classFor('active');
+    let currentState = this.routing.currentState as Maybe<RouterState>;
+    let targetState = this.routing.targetState as Maybe<RouterState>;
+    let settled = currentState === targetState;
+    let currentActive = this.isActiveForState(currentState);
 
-      if (this.willBeActive === false) {
+    // Mirror the router's in-flight intent only while a transition is still
+    // active. Rapid clicks supersede earlier transitions and a redirect can
+    // leave the router's tracked target pointing at an intent that never
+    // commits (aborted/errored/no-op); deriving fade classes from that
+    // stale target is what left the previous item's `transitioning-out`
+    // class attached until the next click.
+    let targetActive: boolean | null = null;
+    if (!settled && this.hasActiveTransition()) {
+      targetActive = this.isActiveForState(targetState);
+    }
+
+    if (currentActive) {
+      classes += this.classFor('active');
+      if (targetActive === false) {
         classes += ' ember-transitioning-out';
       }
-    } else if (this.willBeActive) {
+    } else if (targetActive) {
       classes += ' ember-transitioning-in';
     }
 
@@ -330,13 +416,20 @@ class _LinkTo extends InternalComponent {
 
     assert('[BUG] route can only be missing if isLoading is true', isPresent(route));
 
-    // consume the current router state so we invalidate when QP changes
-    // TODO: can we narrow this down to QP changes only?
-    consumeTag(tagFor(routing.router, 'currentState'));
+    // Reading the tracked current state keeps this binding invalidating when
+    // the router commits a transition or a query-param update. The key only
+    // changes when the link's own inputs or the hydratable QP context change.
+    let currentState = routing.currentState as Maybe<RouterState>;
+    let key = `${linkTargetKey(route, models, query)}|qp:${routerQuerySignature(currentState)}`;
+    if (this.urlMemo !== null && this.urlMemo.key === key) {
+      return this.urlMemo.value;
+    }
 
     if (DEBUG) {
       try {
-        return routing.generateURL(route, models, query);
+        let url = routing.generateURL(route, models, query);
+        this.urlMemo = { key, value: url };
+        return url;
       } catch (e) {
         let details = e instanceof Error ? e.message : inspect(e);
         let message = `While generating link to route "${route}": ${details}`;
@@ -348,7 +441,9 @@ class _LinkTo extends InternalComponent {
         }
       }
     } else {
-      return routing.generateURL(route, models, query);
+      let url = routing.generateURL(route, models, query);
+      this.urlMemo = { key, value: url };
+      return url;
     }
   }
 
@@ -472,21 +567,6 @@ class _LinkTo extends InternalComponent {
     return this.named('replace') === true;
   }
 
-  private get isActive(): boolean {
-    return this.isActiveForState(this.routing.currentState as Maybe<RouterState>);
-  }
-
-  private get willBeActive(): Nullable<boolean> {
-    let current = this.routing.currentState;
-    let target = this.routing.targetState;
-
-    if (current === target) {
-      return null;
-    } else {
-      return this.isActiveForState(target);
-    }
-  }
-
   private get isLoading(): boolean {
     return isMissing(this.route) || this.models.some((model) => isMissing(model));
   }
@@ -503,6 +583,10 @@ class _LinkTo extends InternalComponent {
   private get engineMountPoint(): string | undefined {
     let owner = this.owner as EngineInstance;
     return owner.mountPoint;
+  }
+
+  private hasActiveTransition(): boolean {
+    return this.routing.router._routerMicrolib.activeTransition !== undefined;
   }
 
   private classFor(state: 'active' | 'loading' | 'disabled'): string {
@@ -545,6 +629,34 @@ class _LinkTo extends InternalComponent {
 
     let currentWhen = this.named('current-when');
 
+    let cacheKey: string;
+    if (typeof currentWhen === 'boolean') {
+      cacheKey = `current-when-boolean:${currentWhen}`;
+    } else if (typeof currentWhen === 'string') {
+      cacheKey = `current-when-string:${currentWhen}`;
+    } else {
+      let { route, models, query } = this;
+      assert('[BUG] route can only be missing if isLoading is true', isPresent(route));
+      cacheKey = `route:${linkTargetKey(route, models, query)}|qp:${routerQuerySignature(state)}`;
+    }
+
+    let perStateCache = this.activeStateCache.get(state);
+    if (perStateCache === undefined) {
+      perStateCache = new Map<string, boolean>();
+      this.activeStateCache.set(state, perStateCache);
+    }
+
+    let cached = perStateCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let result = this.computeActiveForState(state, currentWhen);
+    perStateCache.set(cacheKey, result);
+    return result;
+  }
+
+  private computeActiveForState(state: RouterState, currentWhen: unknown): boolean {
     if (typeof currentWhen === 'boolean') {
       return currentWhen;
     } else if (typeof currentWhen === 'string') {
