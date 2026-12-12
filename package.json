@@ -71,6 +71,7 @@
     "test:browserstack": "node bin/run-browserstack-tests.cjs",
     "test:node": "qunit tests/node/**/*-test.cjs",
     "test:node:vitest": "pnpm --filter ember-test-node-vitest test:node",
+    "test:reactive-lifecycle": "node tests/reactive-lifecycle/run-browser-check.mjs",
     "test:wip": "vite build --mode development --minify false && testem ci",
     "type-check": "npm-run-all type-check:*",
     "type-check:handlebars": "tsc --noEmit --project packages/@handlebars/parser/tsconfig.json",

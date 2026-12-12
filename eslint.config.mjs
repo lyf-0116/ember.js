@@ -572,4 +572,28 @@ export default [
       'disable-features/disable-async-await': 'off',
     },
   },
+  {
+    files: ['tests/reactive-lifecycle/**/*.{js,gjs}'],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+      },
+      ecmaVersion: 2024,
+      sourceType: 'module',
+    },
+  },
+  {
+    ...nodePlugin.configs['flat/recommended'],
+    files: ['tests/reactive-lifecycle/run-browser-check.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+      ecmaVersion: 2024,
+      sourceType: 'module',
+    },
+    rules: {
+      'no-console': 'off',
+    },
+  },
 ];
